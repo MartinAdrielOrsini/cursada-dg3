@@ -265,6 +265,8 @@ nav.tabs .badge{background:#fff;color:var(--bad);font-weight:700}
 .grow input{min-width:0;max-width:100%}
 input,textarea,select,button{box-sizing:border-box}
 .hist .body{overflow:hidden}
+.hist details.concept{border-color:var(--yellow);border-width:2px}
+.concrow{border-top:1.5px solid var(--ink)!important;margin-top:6px;padding-top:10px!important}
 </style>
 </head>
 <body>
@@ -290,6 +292,7 @@ input,textarea,select,button{box-sizing:border-box}
       <button class="btn ghost" data-act="restoA">Sin marcar → ausentes</button>
       <button class="btn ghost" data-act="limpiar">Limpiar</button>
     </div>
+    <div class="field"><input class="inp" type="search" id="buscarLista" placeholder="Buscar alumno en la lista" aria-label="Buscar alumno en la lista" autocomplete="off"></div>
     <ul class="people" id="listaPA"></ul>
     <p class="sync" id="syncLista"></p>
   </section>
@@ -373,6 +376,7 @@ function promedio(arr){ const v = arr.filter(x => x!=null); return v.length ? v.
 // El TP 0 es diagnóstico: no cuenta para el promedio salvo que se indique lo contrario
 const noCuenta = t => (typeof t.noCuenta === 'boolean') ? t.noCuenta : /^tp\s*0$/i.test((t.nombre||'').trim());
 const cuenta = t => !noCuenta(t);
+const notaConceptual = a => numNota(a && a.conceptual);
 const promAlumno = id => promedio(notasDe(id).filter(x => cuenta(x.tp)).map(x => x.nota));
 const nivelPct = p => p==null ? '' : p>=75 ? 'ok' : p>=60 ? 'mid' : 'bad';
 const nivelNota = n => n==null ? '' : n>=7 ? 'ok' : n>=4 ? 'mid' : 'bad';
@@ -490,6 +494,7 @@ function guardarBorrador(){
     if (ok && !soloLectura) setSync(modoLocal ? 'Los datos de esta versión quedan guardados solo en este navegador' : 'Guardado');
   }, 400);
 }
+const normTxt = t => (t||'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 function renderLista(){
   cargarBorrador();
   const als = alumnosOrden();
@@ -500,7 +505,10 @@ function renderLista(){
   $('#nPtxt').textContent = `de ${als.length} presentes · ${au} ausentes${sm ? ' · ' + sm + ' sin marcar' : ''}`;
   const box = $('#listaPA');
   if (!als.length){ box.innerHTML = `<li><div class="n" style="padding:14px 4px;color:var(--muted)">Todavía no hay alumnos. Agregalos en la pestaña Alumnos.</div></li>`; return; }
-  box.innerHTML = als.map(a => {
+  const q = normTxt($('#buscarLista').value);
+  const vis = q ? als.filter(a => normTxt(a.nombre).includes(q)) : als;
+  if (!vis.length){ box.innerHTML = `<li><div class="n" style="padding:14px 4px;color:var(--muted)">Nadie coincide con "${esc($('#buscarLista').value.trim())}".</div></li>`; return; }
+  box.innerHTML = vis.map(a => {
     const e = est[a.id] || '';
     const st = statsAsistencia(a.id);
     const sub = st.racha >= UMBRAL_FALTAS ? `<small style="color:var(--bad)">${st.racha} faltas seguidas</small>` : '';
@@ -524,7 +532,7 @@ function renderAlumnos(){
     if (st.racha >= UMBRAL_FALTAS) chips.push(`<span class="chip bad">${st.racha} faltas seguidas</span>`);
     if (a.revisar) chips.push(`<span class="chip mid">Completar nombre</span>`);
     if (a.ficha) chips.push(`<span class="chip">Ficha</span>`);
-    return `<li class="lk"><button class="rowbtn" data-perfil="${esc(a.id)}"><span class="n">${esc(a.nombre)}<small class="num">Asistencia ${fmtPct(st.pct)} · Promedio ${fmtN(pr)}</small></span><span class="chips">${chips.join('')}</span><svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></button></li>`;
+    return `<li class="lk"><button class="rowbtn" data-perfil="${esc(a.id)}"><span class="n">${esc(a.nombre)}<small class="num">Asistencia ${fmtPct(st.pct)} · Promedio ${fmtN(pr)}${notaConceptual(a) != null ? ' · Conceptual ' + fmtN(notaConceptual(a)) : ''}</small></span><span class="chips">${chips.join('')}</span><svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></button></li>`;
   }).join('') + `</ul>` : `<p class="notice">Nadie coincide con la búsqueda.</p>`);
 }
 
@@ -605,6 +613,8 @@ function renderPerfil(){
     if (nt.some(x => x.nota != null)) h += chartNotas(nt.map(x => ({label:x.tp.nombre||'TP', v:x.nota})));
     h += `<div class="grades" style="margin-top:8px">` + nt.map(x => `<div class="grow"><span class="nm">${esc(x.tp.nombre)}${noCuenta(x.tp) ? ' <small style="color:var(--muted)">· no cuenta</small>' : ''}</span><span class="chip ${nivelNota(x.nota)} num" style="justify-self:end">${x.nota==null ? 'Sin nota' : fmtN(x.nota)}</span></div>`).join('') + `</div>`;
   }
+  const nc = notaConceptual(a);
+  h += `<div class="grow concrow"><span class="nm"><strong>Nota conceptual</strong></span><span class="chip ${nivelNota(nc)} num" style="justify-self:end">${nc==null ? 'Sin nota' : fmtN(nc)}</span></div>`;
   h += `</div>`;
 
   // Datos
@@ -696,6 +706,10 @@ function renderTps(){
       <div class="grades">${als.map(a => { const v = numNota(notas[a.id]); return `<div class="grow"><label class="nm" for="n-${esc(t.id)}-${esc(a.id)}">${esc(a.nombre)}</label><input id="n-${esc(t.id)}-${esc(a.id)}" class="num ${v!=null && v<4 ? 'low':''}" inputmode="decimal" autocomplete="off" data-nota="${esc(a.id)}" data-tpid="${esc(t.id)}" value="${v==null?'':esc(fmtN(v))}" placeholder="–"></div>`; }).join('')}</div>
       <div class="bar" style="margin-top:12px"><button class="btn sm" data-edittp="${esc(t.id)}">Renombrar</button><button class="btn sm" data-cuentatp="${esc(t.id)}">${noCuenta(t) ? 'Contar en el promedio' : 'No contar en el promedio'}</button><button class="btn sm danger" data-deltp="${esc(t.id)}">Eliminar TP</button></div></div></details></li>`;
   }).join('') + `</ul>`;
+  const conCN = als.filter(a => notaConceptual(a) != null);
+  h += `<ul class="hist" style="margin-top:10px"><li><details data-tp="__conceptual" ${tpAbierto==='__conceptual'?'open':''} class="concept"><summary><span class="t"><strong>Nota conceptual</strong><small>Una nota por alumno, aparte de los TPs</small></span><span class="meta num">Prom. ${fmtN(promedio(conCN.map(a => notaConceptual(a))))}<br>${conCN.length}/${als.length} con nota</span></summary><div class="body">
+      <p style="margin:0 0 8px">Escribí la nota conceptual (1 a 10). Se guarda sola al salir del casillero. No se suma al promedio de los TPs.</p>
+      <div class="grades">${als.map(a => { const v = notaConceptual(a); return `<div class="grow"><label class="nm" for="nc-${esc(a.id)}">${esc(a.nombre)}</label><input id="nc-${esc(a.id)}" class="num ${v!=null && v<4 ? 'low':''}" inputmode="decimal" autocomplete="off" data-concept="${esc(a.id)}" value="${v==null?'':esc(fmtN(v))}" placeholder="–"></div>`; }).join('')}</div></div></details></li></ul>`;
   const filas = als.map(a => ({a, p:promAlumno(a.id)})).filter(x => x.p != null);
   if (filas.length){
     h += `<h3 class="sec">Promedio por alumno</h3>${tps.some(t => noCuenta(t)) ? `<p class="notice">No cuentan para el promedio: ${tps.filter(t => noCuenta(t)).map(t => esc(t.nombre)).join(', ')}.</p>` : ''}<div class="card" style="padding:6px 16px">` + filas.sort((x,y) => y.p - x.p).map(x =>
@@ -900,6 +914,17 @@ document.addEventListener('toggle', e => { const d = e.target; if (d.dataset && 
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'fecha'){ if (borrador && borrador.sucio){ clearTimeout(saveT); } borrador = null; renderLista(); return; }
+  if (t.dataset.concept){
+    const a = S.alumnos[t.dataset.concept]; if (!a) return;
+    const raw = t.value.trim().replace(',', '.');
+    let v = null;
+    if (raw !== ''){ v = Number(raw); if (!isFinite(v) || v < 0 || v > 10){ t.classList.add('bad'); toast('La nota tiene que ser un número de 0 a 10'); return; } }
+    t.classList.remove('bad'); t.classList.toggle('low', v != null && v < 4);
+    if (notaConceptual(a) === v) return;
+    tpAbierto = '__conceptual';
+    await updDoc('alumnos', a.id, {conceptual: v});
+    return;
+  }
   if (t.dataset.nota){
     const raw = t.value.trim().replace(',', '.');
     const tp = S.tps[t.dataset.tpid]; if (!tp) return;
@@ -914,6 +939,7 @@ document.addEventListener('change', async e => {
 let temaT;
 $('#tema').addEventListener('input', () => { if (soloLectura) return; borrador.tema = $('#tema').value.trim(); clearTimeout(temaT); temaT = setTimeout(guardarBorrador, 500); });
 $('#buscar').addEventListener('input', () => { pendientes.delete('p-alumnos'); renderAlumnos(); });
+$('#buscarLista').addEventListener('input', () => { pendientes.delete('p-lista'); renderLista(); });
 
 /* ---------- inicio ---------- */
 $('#fecha').value = hoy();
