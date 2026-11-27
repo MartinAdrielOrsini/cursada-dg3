@@ -378,6 +378,8 @@ const noCuenta = t => (typeof t.noCuenta === 'boolean') ? t.noCuenta : /^tp\s*0$
 const cuenta = t => !noCuenta(t);
 const notaConceptual = a => numNota(a && a.conceptual);
 const promAlumno = id => promedio(notasDe(id).filter(x => cuenta(x.tp)).map(x => x.nota));
+// En la sección Alumnos (lista y perfil) la nota conceptual se suma como una nota más
+const promGeneral = id => promedio(notasDe(id).filter(x => cuenta(x.tp)).map(x => x.nota).concat([notaConceptual(S.alumnos[id])]));
 const nivelPct = p => p==null ? '' : p>=75 ? 'ok' : p>=60 ? 'mid' : 'bad';
 const nivelNota = n => n==null ? '' : n>=7 ? 'ok' : n>=4 ? 'mid' : 'bad';
 function alertas(){ return alumnosOrden().map(al => ({al, st:statsAsistencia(al.id)})).filter(x => x.st.racha >= UMBRAL_FALTAS); }
@@ -527,7 +529,7 @@ function renderAlumnos(){
   if (!als.length){ box.innerHTML = `<div class="empty"><h2>Sin alumnos todavía</h2><p>Agregalos de a uno o pegá la lista completa con "Importar lista".</p></div>`; return; }
   const lista = als.filter(a => !q || (a.nombre||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').includes(q));
   box.innerHTML = `<p class="notice">${als.length} alumnos${q ? ' · ' + lista.length + ' coinciden' : ''}</p>` + (lista.length ? `<ul class="people">` + lista.map(a => {
-    const st = statsAsistencia(a.id), pr = promAlumno(a.id);
+    const st = statsAsistencia(a.id), pr = promGeneral(a.id);
     const chips = [];
     if (st.racha >= UMBRAL_FALTAS) chips.push(`<span class="chip bad">${st.racha} faltas seguidas</span>`);
     if (a.revisar) chips.push(`<span class="chip mid">Completar nombre</span>`);
@@ -570,13 +572,13 @@ function renderPerfil(){
   const box = $('#perfilBody');
   const a = perfilId && S.alumnos[perfilId];
   if (!a){ box.innerHTML = `<button class="back" data-tab="p-alumnos">‹ Alumnos</button><div class="empty"><h2>Este alumno ya no está</h2></div>`; return; }
-  const st = statsAsistencia(a.id), nt = notasDe(a.id), pr = promAlumno(a.id);
+  const st = statsAsistencia(a.id), nt = notasDe(a.id), pr = promGeneral(a.id);
   let h = `<button class="back" data-tab="p-alumnos">‹ Alumnos</button><h2 class="pname">${esc(a.nombre)}</h2>`;
   if (a.revisar) h += `<div class="check">El nombre se cargó cortado desde Notion. Completalo en "Editar datos".</div>`;
   if (st.racha >= UMBRAL_FALTAS) h += `<div class="alert"><strong>Faltó a las últimas ${st.racha} clases seguidas</strong></div>`;
   h += `<div class="tiles">
     <div class="tile ${nivelPct(st.pct)}"><b class="num">${fmtPct(st.pct)}</b><span>Asistencia</span></div>
-    <div class="tile ${nivelNota(pr)}"><b class="num">${fmtN(pr)}</b><span>Promedio TPs</span></div>
+    <div class="tile ${nivelNota(pr)}"><b class="num">${fmtN(pr)}</b><span>Promedio${notaConceptual(a) != null ? " (TPs + conceptual)" : " TPs"}</span></div>
     <div class="tile ${st.racha>=UMBRAL_FALTAS?'bad':''}"><b class="num">${st.a}</b><span>Faltas en total</span></div>
   </div>`;
 
