@@ -614,7 +614,7 @@ function renderPerfil(){
     h += `<div class="grades" style="margin-top:8px">` + nt.map(x => `<div class="grow"><span class="nm">${esc(x.tp.nombre)}${noCuenta(x.tp) ? ' <small style="color:var(--muted)">· no cuenta</small>' : ''}</span><span class="chip ${nivelNota(x.nota)} num" style="justify-self:end">${x.nota==null ? 'Sin nota' : fmtN(x.nota)}</span></div>`).join('') + `</div>`;
   }
   const nc = notaConceptual(a);
-  h += `<div class="grow concrow"><span class="nm"><strong>Nota conceptual</strong></span><span class="chip ${nivelNota(nc)} num" style="justify-self:end">${nc==null ? 'Sin nota' : fmtN(nc)}</span></div>`;
+  h += `<div class="grow concrow"><label class="nm" for="pc-${esc(a.id)}"><strong>Nota conceptual</strong><small style="display:block;color:var(--muted);font-weight:400">Escribila y se guarda sola</small></label><input id="pc-${esc(a.id)}" class="num ${nc!=null && nc<4 ? 'low':''}" inputmode="decimal" autocomplete="off" data-concept="${esc(a.id)}" value="${nc==null?'':esc(fmtN(nc))}" placeholder="–" ${soloLectura?'disabled':''}></div>`;
   h += `</div>`;
 
   // Datos
@@ -921,8 +921,8 @@ document.addEventListener('change', async e => {
     if (raw !== ''){ v = Number(raw); if (!isFinite(v) || v < 0 || v > 10){ t.classList.add('bad'); toast('La nota tiene que ser un número de 0 a 10'); return; } }
     t.classList.remove('bad'); t.classList.toggle('low', v != null && v < 4);
     if (notaConceptual(a) === v) return;
-    tpAbierto = '__conceptual';
-    await updDoc('alumnos', a.id, {conceptual: v});
+    if (t.closest('#p-tps')) tpAbierto = '__conceptual';
+    if (await updDoc('alumnos', a.id, {conceptual: v}) && t.closest('#p-perfil')) toast('Nota conceptual guardada');
     return;
   }
   if (t.dataset.nota){
