@@ -475,11 +475,13 @@ function aplanar(obj, pre, out){ // {notas:{al01:5}} -> {'notas.al01':5} para no
   Object.entries(obj).forEach(([k,v]) => { const key = pre ? pre + '.' + k : k; if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) aplanar(v, key, out); else out[key] = v; });
   return out;
 }
+// Solo las notas se escriben campo por campo; el resto (por ejemplo la ficha) se reemplaza entero
+function paraUpdate(d){ const o = {}; Object.entries(d).forEach(([k,v]) => { if (k === 'notas' && v && typeof v === 'object') Object.assign(o, aplanar(v, 'notas')); else o[k] = v; }); return o; }
 function adaptadorFirebase(fs, uid){
   const base = 'users/' + uid + '/';
   return {
     collection: col => ({ onSnapshot: (next, err) => fs.collection(base + col).onSnapshot({includeMetadataChanges:true}, next, err) }),
-    doc: path => { const r = fs.doc(base + path); return { set: d => r.set(d), update: d => r.update(aplanar(d)), delete: () => r.delete(), get: () => r.get() }; }
+    doc: path => { const r = fs.doc(base + path); return { set: d => r.set(d), update: d => r.update(paraUpdate(d)), delete: () => r.delete(), get: () => r.get() }; }
   };
 }
 async function iniciarFirebase(){
@@ -583,6 +585,82 @@ document.addEventListener('click', async e => {
     catch(err){ $('#lerr').textContent = errorLogin(err); }
   }
 });
+/* ---------- fichas guardadas en la cuenta (versión web, gratis) ----------
+   Las fichas son de una página. Se aceptan archivos de hasta 10 MB (una foto de celular o un PDF escaneado
+   entran sin problema) y se guardan comprimidas como imagen de ~150–400 KB, nunca más de ~550 KB.
+   Con 35–40 alumnos son ~15 MB por cursada, y como a fin de año se borran, el espacio gratis (1 GB) sobra. */
+const FICHA_MAX_MB = 10, FICHA_MAX_CHARS = 750000, PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+const fichaCache = {};
+async function lienzoDesdeArchivo(f){
+  const esPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+  if (esPdf){
+    if (!window.pdfjsLib){ await cargarScript(PDFJS + 'pdf.min.js'); window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js'; }
+    const pdf = await window.pdfjsLib.getDocument({data: await f.arrayBuffer()}).promise;
+    const pag = await pdf.getPage(1);
+    const v0 = pag.getViewport({scale:1}), esc_ = 1800 / Math.max(v0.width, v0.height);
+    const vp = pag.getViewport({scale: esc_});
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0,0,c.width,c.height);
+    await pag.render({canvasContext: ctx, viewport: vp}).promise;
+    return {canvas: c, paginas: pdf.numPages};
+  }
+  const url = URL.createObjectURL(f);
+  try {
+    const img = await new Promise((ok, mal) => { const i = new Image(); i.onload = () => ok(i); i.onerror = mal; i.src = url; });
+    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0,0,c.width,c.height); ctx.drawImage(img, 0, 0);
+    return {canvas: c, paginas: 1};
+  } finally { URL.revokeObjectURL(url); }
+}
+function comprimir(src){
+  // Prueba tamaños y calidades hasta que entre en el límite
+  for (const lado of [1600, 1300, 1000]){
+    const k = Math.min(1, lado / Math.max(src.width, src.height));
+    const c = document.createElement('canvas'); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0,0,c.width,c.height); ctx.drawImage(src, 0, 0, c.width, c.height);
+    for (const q of [0.78, 0.68, 0.58, 0.48]){ const d = c.toDataURL('image/jpeg', q); if (d.length <= FICHA_MAX_CHARS) return d; }
+  }
+  return null;
+}
+async function subirFichaCuenta(f, a){
+  const ok = f.type === 'application/pdf' || /\.pdf$/i.test(f.name) || /^image\/(jpeg|png|webp|gif)$/.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name);
+  if (!ok){ toast('Subí un PDF o una foto (JPG o PNG)'); return; }
+  if (f.size > FICHA_MAX_MB * 1024 * 1024){ toast(`El archivo pesa ${(f.size/1048576).toFixed(1).replace('.',',')} MB. El máximo es ${FICHA_MAX_MB} MB`); return; }
+  toast('Preparando la ficha…');
+  let r;
+  try { r = await lienzoDesdeArchivo(f); } catch(e){ toast('No se pudo leer el archivo. Probá con otra foto o PDF'); return; }
+  const data = comprimir(r.canvas);
+  if (!data){ toast('No se pudo achicar la ficha lo suficiente. Probá con otra foto'); return; }
+  const kb = Math.round(data.length * 0.75 / 1024);
+  try {
+    await db.doc('fichas/' + a.id).set({img: data, nombre: f.name, subida: Date.now(), kb});
+    fichaCache[a.id] = data;
+    await updDoc('alumnos', a.id, {ficha: {fs: true, nombre: f.name, subida: Date.now(), kb}});
+    toast(r.paginas > 1 ? `Ficha cargada (se guardó la primera de ${r.paginas} páginas)` : 'Ficha cargada');
+  } catch(e){ toast('No se pudo guardar la ficha. Revisá la conexión'); }
+}
+async function mostrarFichaCuenta(id){
+  const box = document.querySelector(`#fichaBox[data-ficha="${CSS.escape(id)}"]`); if (!box) return;
+  let src = fichaCache[id];
+  if (!src){
+    try { const d = await db.doc('fichas/' + id).get(); src = d.exists ? (d.data() || {}).img : null; if (src) fichaCache[id] = src; } catch(e){}
+  }
+  const b2 = document.querySelector(`#fichaBox[data-ficha="${CSS.escape(id)}"]`); if (!b2) return;
+  b2.innerHTML = src ? `<img src="${src}" alt="Ficha">` : `<p class="notice" style="margin:12px">No se pudo cargar la ficha. Recargá la página.</p>`;
+}
+async function empezarAnioNuevo(){
+  const n = Object.keys(S.alumnos).length;
+  if (!(await confirmar('Empezar un año nuevo', `Se borran ${n} alumnos con sus fichas, notas y asistencia, todas las clases y todos los TPs. No se puede deshacer.`, 'Borrar todo'))) return;
+  cerrarModal(null);
+  toast('Borrando…');
+  for (const a of Object.values(S.alumnos)){
+    if (a.ficha && a.ficha.id && assets){ try { await assets.delete(a.ficha.id); } catch(e){} }
+    if (a.ficha && a.ficha.fs && db){ try { await db.doc('fichas/' + a.id).delete(); } catch(e){} }
+  }
+  for (const col of ['alumnos','clases','tps']) for (const id of Object.keys(S[col])) await delDoc(col, id);
+  Object.keys(fichaCache).forEach(k => delete fichaCache[k]);
+  borrador = null; renderTodo(); toast('Listo: podés cargar los alumnos del año nuevo');
+}
 function iniciarLocal(){
   modoLocal = true;
   try { const raw = localStorage.getItem(LS_KEY); if (raw){ const o = JSON.parse(raw); ['alumnos','clases','tps','config'].forEach(k => S[k] = o[k] || {}); } } catch(e){}
@@ -734,7 +812,13 @@ function renderPerfil(){
 
   // Ficha
   h += `<h3 class="sec">Ficha del alumno</h3>`;
-  if (a.ficha && a.ficha.id && modoLocal){
+  const puedeSubir = !!(assets || fbUser);
+  if (a.ficha && a.ficha.fs && fbUser){
+    h += `<div class="card"><p style="margin:0 0 10px;color:var(--muted);font-size:.9rem">${esc(a.ficha.nombre || 'Ficha')}${a.ficha.subida ? ' · subida el ' + esc(fmtFecha(new Date(a.ficha.subida).toISOString().slice(0,10))) : ''}${a.ficha.kb ? ' · ' + a.ficha.kb + ' KB' : ''}</p>
+      <div class="ficha" id="fichaBox" data-ficha="${esc(a.id)}"><p class="notice" style="margin:12px">Cargando ficha…</p></div>
+      <div class="bar" style="margin:12px 0 0"><button class="btn" data-act="verFicha">Ver en grande</button><button class="btn" data-act="subirFicha">Reemplazar</button><button class="btn danger" data-act="quitarFicha">Quitar</button></div></div>`;
+    setTimeout(() => mostrarFichaCuenta(a.id), 0);
+  } else if (a.ficha && a.ficha.id && modoLocal){
     h += `<p class="notice">Este alumno tiene una ficha cargada en la versión de Claude. Las fichas no viajan con el respaldo.</p>`;
   } else if (a.ficha && a.ficha.id){
     const url = '/_blob/' + encodeURIComponent(a.ficha.id);
@@ -743,8 +827,8 @@ function renderPerfil(){
       <div class="ficha">${esImg ? `<img src="${url}" alt="Ficha de ${esc(a.nombre)}">` : `<iframe src="${url}" title="Ficha de ${esc(a.nombre)}"></iframe>`}</div>
       <div class="bar" style="margin:12px 0 0"><a class="btn" href="${url}" target="_blank" rel="noopener" style="text-decoration:none">Abrir en pantalla completa</a>${assets ? `<button class="btn" data-act="subirFicha">Reemplazar</button><button class="btn danger" data-act="quitarFicha">Quitar</button>` : ''}</div></div>`;
   } else {
-    h += assets ? `<div class="upload"><p style="margin:0 0 10px">Todavía no tiene ficha cargada.</p><button class="btn primary" data-act="subirFicha">Subir ficha (PDF o foto)</button></div>`
-                : `<p class="notice">${(modoLocal || fbUser) ? 'En esta versión no se pueden subir fichas en PDF.' : 'Solo quien edita la app puede subir fichas.'}</p>`;
+    h += puedeSubir ? `<div class="upload"><p style="margin:0 0 4px">Todavía no tiene ficha cargada.</p>${fbUser ? `<p style="margin:0 0 10px;font-size:.85rem">PDF o foto de una página, hasta ${FICHA_MAX_MB} MB. Se guarda comprimida como imagen.</p>` : ''}<button class="btn primary" data-act="subirFicha">Subir ficha (PDF o foto)</button></div>`
+                : `<p class="notice">${modoLocal ? 'Para subir fichas, entrá con tu cuenta.' : 'Solo quien edita la app puede subir fichas.'}</p>`;
   }
 
   // Asistencia
@@ -913,7 +997,9 @@ document.body.appendChild(fileInput);
 fileInput.addEventListener('change', async () => {
   const f = fileInput.files[0]; fileInput.value = '';
   const a = perfilId && S.alumnos[perfilId];
-  if (!f || !a || !assets) return;
+  if (!f || !a) return;
+  if (!assets && fbUser){ await subirFichaCuenta(f, a); return; }
+  if (!assets) return;
   if (f.size > 20*1024*1024){ toast('El archivo pesa más de 20 MB'); return; }
   let tipo = f.type;
   if (!tipo && /\.pdf$/i.test(f.name)) tipo = 'application/pdf';
@@ -964,6 +1050,9 @@ function abrirRespaldo(){
     <p style="color:var(--muted);font-size:.9rem;margin:0 0 8px">Pegá los datos copiados o elegí el archivo. Reemplaza todo lo que hay ahora en esta app.</p>
     <textarea class="inp" id="respTxt" placeholder="Pegá acá los datos"></textarea>
     <div class="bar" style="margin-top:10px"><button class="btn" data-resp="archivo">Elegir archivo</button><button class="btn primary" data-resp="importar">Importar</button></div>
+    <h3 style="font-size:1rem;margin:14px 0 8px">Fin de año</h3>
+    <p style="color:var(--muted);font-size:.9rem;margin:0 0 8px">Borra alumnos, fichas, clases y TPs para empezar con la cursada nueva. Antes copiá los datos si querés guardarlos.</p>
+    <div class="bar"><button class="btn danger" data-act="anioNuevo">Empezar un año nuevo</button></div>
     <div class="bar" style="justify-content:flex-end;margin:6px 0 0"><button class="btn ghost" data-modal="no">Cerrar</button></div>`);
 }
 const respFile = document.createElement('input'); respFile.type='file'; respFile.accept='.json,application/json,text/plain'; respFile.hidden=true; respFile.id='respFile'; document.body.appendChild(respFile);
@@ -1041,19 +1130,26 @@ document.addEventListener('click', async e => {
   if (act === 'borrarAlumno'){
     const a = S.alumnos[perfilId];
     if (await confirmar('Eliminar alumno', `Se borra ${a.nombre}, su ficha y sus notas. Las clases quedan igual.`)){
-      const ficha = a.ficha && a.ficha.id;
+      const ficha = a.ficha && a.ficha.id, fichaFs = a.ficha && a.ficha.fs;
       if (await delDoc('alumnos', a.id)){
         if (ficha && assets){ try { await assets.delete(ficha); } catch(e){} }
+        if (fichaFs && db){ try { await db.doc('fichas/' + a.id).delete(); } catch(e){} delete fichaCache[a.id]; }
         perfilId = null; irA('p-alumnos'); toast('Alumno eliminado');
       }
     }
   }
-  if (act === 'subirFicha'){ if (!assets){ toast('No podés subir archivos desde acá'); return; } fileInput.click(); }
+  if (act === 'subirFicha'){ if (!assets && !fbUser){ toast('No podés subir archivos desde acá'); return; } fileInput.click(); }
+  if (act === 'verFicha'){ const src = fichaCache[perfilId]; if (src) abrirModal(`<h2>Ficha</h2><img src="${src}" alt="Ficha" style="display:block;width:100%;border-radius:8px"><div class="bar" style="justify-content:flex-end;margin:12px 0 0"><button class="btn primary" data-modal="no">Cerrar</button></div>`); return; }
+  if (act === 'anioNuevo'){ await empezarAnioNuevo(); return; }
   if (act === 'quitarFicha'){
     const a = S.alumnos[perfilId];
     if (await confirmar('Quitar ficha', 'Se borra el archivo de la ficha de este alumno.', 'Quitar')){
-      const id = a.ficha && a.ficha.id;
-      if (await updDoc('alumnos', a.id, {ficha:null})){ if (id && assets){ try { await assets.delete(id); } catch(e){} } toast('Ficha quitada'); }
+      const id = a.ficha && a.ficha.id, fs = a.ficha && a.ficha.fs;
+      if (await updDoc('alumnos', a.id, {ficha:null})){
+        if (id && assets){ try { await assets.delete(id); } catch(e){} }
+        if (fs && db){ try { await db.doc('fichas/' + a.id).delete(); } catch(e){} delete fichaCache[a.id]; }
+        toast('Ficha quitada');
+      }
     }
   }
   if (act === 'nuevoTp'){
