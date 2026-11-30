@@ -274,6 +274,20 @@ input.fin{background:var(--blue)!important;color:#fff!important;border-color:var
 input.fin::placeholder{color:rgba(255,255,255,.7)}
 input.fin.low{background:var(--bad)!important;border-color:var(--bad)!important}
 .finrow{padding-top:10px!important}
+.cuenta{margin:0 0 2px!important;font-size:.82rem;color:rgba(255,255,255,.8)!important}
+.login{position:fixed;inset:0;z-index:40;background:var(--blue);display:flex;align-items:center;justify-content:center;padding:20px 16px;overflow:auto}
+.login[hidden]{display:none}
+.login::before{content:"";position:fixed;right:-60px;top:-60px;width:200px;height:200px;border-radius:50%;background:var(--yellow)}
+.login::after{content:"";position:fixed;left:-40px;bottom:-40px;width:130px;height:130px;border-radius:50%;border:16px solid var(--yellow)}
+.logincard{position:relative;z-index:1;background:var(--card);border-radius:22px;padding:26px 20px;width:100%;max-width:400px;box-shadow:6px 6px 0 var(--yellow)}
+.logincard h1{font-size:2.2rem;color:var(--blue);margin:0 0 6px}
+.lsub{color:var(--muted);margin:0 0 18px;font-size:.95rem}
+.gbtn{display:flex;align-items:center;justify-content:center;gap:10px}
+.lsep{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:.85rem;margin:16px 0}
+.lsep::before,.lsep::after{content:"";flex:1;height:1px;background:var(--line)}
+.lerr{color:var(--bad);font-size:.9rem;margin:0 0 10px;min-height:1em}
+.lalt{margin-top:14px;font-size:.9rem;color:var(--muted);text-align:center}
+.lalt .linkbtn{color:var(--blue)}
 </style>
 </head>
 <body>
@@ -282,6 +296,7 @@ input.fin.low{background:var(--bad)!important;border-color:var(--bad)!important}
   <header class="top">
     <div>
       <h1 id="hTitulo">Cursada</h1>
+      <p class="cuenta" id="cuentaBox" hidden></p>
       <p><span id="hSub">Diseño Gráfico 3 · Alumnos 2026</span> · <button class="linkbtn" data-act="editarCurso">Editar</button> · <button class="linkbtn" data-act="respaldo">Respaldo</button></p>
     </div>
   </header>
@@ -347,6 +362,7 @@ input.fin.low{background:var(--bad)!important;border-color:var(--bad)!important}
   </div>
 </nav>
 <div class="modal" id="modal" hidden><div class="sheet" role="dialog" aria-modal="true" id="sheet"></div></div>
+<div class="login" id="login" hidden></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -421,7 +437,7 @@ function activarSoloLectura(){ soloLectura = true; $('#avisoLectura').hidden = f
 /* ---------- conexión ---------- */
 async function conectar(){
   const c = window.claude;
-  if (!c || !c.use){ iniciarLocal(); return; }
+  if (!c || !c.use){ if (FIREBASE_CONFIG) iniciarFirebase(); else iniciarLocal(); return; }
   const timer = setTimeout(() => setSync('No se pudieron traer los datos todavía. Revisá la conexión'), 10000);
   try {
     const [d, u, a] = await Promise.all([c.use('db'), c.use('user').catch(()=>null), c.use('assets').catch(()=>null)]);
@@ -441,6 +457,132 @@ async function conectar(){
     });
   } catch(e){ clearTimeout(timer); iniciarLocal(); }
 }
+/* ---------- versión web (GitHub): cuenta propia con Firebase ---------- */
+// Datos públicos del proyecto de Firebase (no son secretos: la seguridad la dan las reglas de la base de datos)
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBdj97cGecu_O_u3vO3WVIDlpjG-BHu0Fo",
+  authDomain: "cursada-dg3.firebaseapp.com",
+  projectId: "cursada-dg3",
+  storageBucket: "cursada-dg3.firebasestorage.app",
+  messagingSenderId: "382984576261",
+  appId: "1:382984576261:web:68c2a90e3107a041eceb6c"
+};
+const FB_V = '10.12.5';
+let fbUser = null, fbUnsubs = [];
+function cargarScript(src){ return new Promise((ok, mal) => { const sc = document.createElement('script'); sc.src = src; sc.onload = ok; sc.onerror = mal; document.head.appendChild(sc); }); }
+function aplanar(obj, pre, out){ // {notas:{al01:5}} -> {'notas.al01':5} para no pisar los demás campos
+  out = out || {};
+  Object.entries(obj).forEach(([k,v]) => { const key = pre ? pre + '.' + k : k; if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) aplanar(v, key, out); else out[key] = v; });
+  return out;
+}
+function adaptadorFirebase(fs, uid){
+  const base = 'users/' + uid + '/';
+  return {
+    collection: col => ({ onSnapshot: (next, err) => fs.collection(base + col).onSnapshot({includeMetadataChanges:true}, next, err) }),
+    doc: path => { const r = fs.doc(base + path); return { set: d => r.set(d), update: d => r.update(aplanar(d)), delete: () => r.delete(), get: () => r.get() }; }
+  };
+}
+async function iniciarFirebase(){
+  setSync('Conectando…');
+  try {
+    await cargarScript(`https://www.gstatic.com/firebasejs/${FB_V}/firebase-app-compat.js`);
+    await cargarScript(`https://www.gstatic.com/firebasejs/${FB_V}/firebase-auth-compat.js`);
+    await cargarScript(`https://www.gstatic.com/firebasejs/${FB_V}/firebase-firestore-compat.js`);
+  } catch(e){ setSync('No se pudo conectar. Revisá tu conexión y recargá la página'); return; }
+  firebase.initializeApp(FIREBASE_CONFIG);
+  const fs = firebase.firestore();
+  firebase.auth().onAuthStateChanged(async u => {
+    fbUnsubs.forEach(f => f()); fbUnsubs = [];
+    fbUser = u; renderCuenta();
+    if (!u){ db = null; S.alumnos = {}; S.clases = {}; S.tps = {}; S.config = {}; renderTodo(); mostrarLogin(); return; }
+    ocultarLogin();
+    db = adaptadorFirebase(fs, u.uid);
+    let pend = 4, vacio = true;
+    const listo = () => { if (--pend === 0){ setSync('Guardado en tu cuenta: lo ves en cualquier dispositivo donde entres con ' + (u.email||'tu cuenta')); ofrecerSubirLocal(vacio); } };
+    ['alumnos','clases','tps','config'].forEach(col => {
+      let primero = true;
+      fbUnsubs.push(db.collection(col).onSnapshot(snap => {
+        const o = {}; snap.docs.forEach(doc => { o[doc.id] = Object.assign(clone(doc.data()), {id:doc.id}); });
+        S[col] = o; if (snap.size) vacio = false;
+        if (primero && !snap.metadata.fromCache){ primero = false; listo(); }
+        renderTodo();
+      }, () => { if (primero){ primero = false; listo(); } setSync('No se pudieron leer tus datos. Recargá la página'); }));
+    });
+  });
+}
+async function ofrecerSubirLocal(vacio){
+  // Si esta persona ya había cargado datos en el navegador antes de que existieran las cuentas, se los ofrecemos subir
+  let local = null; try { local = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch(e){}
+  if (!vacio || !local || !local.alumnos || !Object.keys(local.alumnos).length) return;
+  const n = Object.keys(local.alumnos).length;
+  if (!(await confirmar('Datos en este navegador', `Encontramos ${n} alumnos que cargaste antes en este navegador. ¿Los pasamos a tu cuenta para verlos en cualquier dispositivo?`, 'Pasarlos a mi cuenta'))) return;
+  const bk = {app:'cursada-dg3', version:1, alumnos:{}, clases:{}, tps:{}, config:{}};
+  ['alumnos','clases','tps','config'].forEach(col => Object.entries(local[col]||{}).forEach(([id,v]) => { const c = clone(v); delete c.id; bk[col][id] = c; }));
+  await importarRespaldo(JSON.stringify(bk));
+}
+function renderCuenta(){
+  const b = $('#cuentaBox'); if (!b) return;
+  b.hidden = !fbUser;
+  if (fbUser) b.innerHTML = `${esc(fbUser.email || 'Sesión iniciada')} · <button class="linkbtn" data-act="salir">Salir</button>`;
+}
+let loginModo = 'entrar';
+function mostrarLogin(){
+  const L = $('#login'); L.hidden = false;
+  const crear = loginModo === 'crear';
+  L.innerHTML = `<div class="logincard">
+    <h1>Cursada</h1>
+    <p class="lsub">Tomá lista, cargá notas y seguí a tus alumnos. Entrá con tu cuenta y tus datos se guardan solo para vos, en cualquier dispositivo.</p>
+    <button class="btn wide gbtn" data-login="google"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.6 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>Entrar con Google</button>
+    <div class="lsep"><span>o con tu mail</span></div>
+    <form id="lform">
+      <div class="field"><label for="lmail">Mail</label><input class="inp" id="lmail" type="email" autocomplete="email" required></div>
+      <div class="field"><label for="lpass">Contraseña</label><input class="inp" id="lpass" type="password" autocomplete="${crear?'new-password':'current-password'}" minlength="6" required>${crear?'<small>Mínimo 6 caracteres.</small>':''}</div>
+      <p class="lerr" id="lerr" role="alert"></p>
+      <button type="submit" class="btn primary wide">${crear ? 'Crear cuenta' : 'Entrar'}</button>
+    </form>
+    <div class="lalt">${crear ? '¿Ya tenés cuenta? <button class="linkbtn" data-login="modo-entrar">Entrar</button>' : '¿Primera vez? <button class="linkbtn" data-login="modo-crear">Crear una cuenta</button> · <button class="linkbtn" data-login="olvide">Olvidé mi contraseña</button>'}</div>
+  </div>`;
+  $('#lform').addEventListener('submit', async e => {
+    e.preventDefault();
+    const mail = $('#lmail').value.trim(), pass = $('#lpass').value;
+    try {
+      if (loginModo === 'crear') await firebase.auth().createUserWithEmailAndPassword(mail, pass);
+      else await firebase.auth().signInWithEmailAndPassword(mail, pass);
+    } catch(err){ $('#lerr').textContent = errorLogin(err); }
+  });
+}
+function ocultarLogin(){ const L = $('#login'); L.hidden = true; L.innerHTML = ''; }
+function errorLogin(err){
+  const c = (err && err.code) || '';
+  if (c.includes('invalid-credential') || c.includes('wrong-password') || c.includes('user-not-found')) return 'El mail o la contraseña no coinciden. Si es tu primera vez, tocá "Crear una cuenta".';
+  if (c.includes('email-already-in-use')) return 'Ese mail ya tiene cuenta. Tocá "Entrar".';
+  if (c.includes('weak-password')) return 'La contraseña tiene que tener al menos 6 caracteres.';
+  if (c.includes('invalid-email')) return 'Revisá el mail: parece que tiene un error.';
+  if (c.includes('too-many-requests')) return 'Demasiados intentos. Esperá unos minutos y probá de nuevo.';
+  if (c.includes('popup-closed') || c.includes('cancelled-popup')) return 'Se cerró la ventana de Google antes de terminar. Probá de nuevo.';
+  if (c.includes('network')) return 'No hay conexión. Revisá internet y probá de nuevo.';
+  return 'No se pudo entrar. Probá de nuevo.';
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-login]'); if (!b) return;
+  const a = b.dataset.login;
+  if (a === 'google'){
+    const prov = new firebase.auth.GoogleAuthProvider();
+    try { await firebase.auth().signInWithPopup(prov); }
+    catch(err){
+      if ((err.code||'').includes('popup-blocked') || (err.code||'').includes('operation-not-supported')) { try { await firebase.auth().signInWithRedirect(prov); } catch(e2){ $('#lerr').textContent = errorLogin(e2); } }
+      else $('#lerr').textContent = errorLogin(err);
+    }
+  }
+  if (a === 'modo-crear'){ loginModo = 'crear'; mostrarLogin(); }
+  if (a === 'modo-entrar'){ loginModo = 'entrar'; mostrarLogin(); }
+  if (a === 'olvide'){
+    const mail = ($('#lmail').value||'').trim();
+    if (!mail){ $('#lerr').textContent = 'Escribí tu mail arriba y volvé a tocar "Olvidé mi contraseña".'; return; }
+    try { await firebase.auth().sendPasswordResetEmail(mail); $('#lerr').textContent = 'Te mandamos un mail para elegir una contraseña nueva. Revisá también el correo no deseado.'; }
+    catch(err){ $('#lerr').textContent = errorLogin(err); }
+  }
+});
 function iniciarLocal(){
   modoLocal = true;
   try { const raw = localStorage.getItem(LS_KEY); if (raw){ const o = JSON.parse(raw); ['alumnos','clases','tps','config'].forEach(k => S[k] = o[k] || {}); } } catch(e){}
@@ -602,7 +744,7 @@ function renderPerfil(){
       <div class="bar" style="margin:12px 0 0"><a class="btn" href="${url}" target="_blank" rel="noopener" style="text-decoration:none">Abrir en pantalla completa</a>${assets ? `<button class="btn" data-act="subirFicha">Reemplazar</button><button class="btn danger" data-act="quitarFicha">Quitar</button>` : ''}</div></div>`;
   } else {
     h += assets ? `<div class="upload"><p style="margin:0 0 10px">Todavía no tiene ficha cargada.</p><button class="btn primary" data-act="subirFicha">Subir ficha (PDF o foto)</button></div>`
-                : `<p class="notice">${modoLocal ? 'Las fichas se pueden subir cuando abrís la app publicada.' : 'Solo quien edita la app puede subir fichas.'}</p>`;
+                : `<p class="notice">${(modoLocal || fbUser) ? 'En esta versión no se pueden subir fichas en PDF.' : 'Solo quien edita la app puede subir fichas.'}</p>`;
   }
 
   // Asistencia
@@ -874,7 +1016,7 @@ document.addEventListener('click', async e => {
 
   const b = t.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act;
-  if (soloLectura && act !== 'respaldo'){ toast('Solo lectura'); return; }
+  if (soloLectura && act !== 'respaldo' && act !== 'salir'){ toast('Solo lectura'); return; }
   if (act === 'todosP'){ alumnosOrden().forEach(a => borrador.estado[a.id] = 'P'); guardarBorrador(); renderLista(); }
   if (act === 'restoA'){ let n=0; alumnosOrden().forEach(a => { if (!borrador.estado[a.id]){ borrador.estado[a.id] = 'A'; n++; } }); if (n){ guardarBorrador(); renderLista(); toast(n + ' marcados como ausentes'); } else toast('No quedaba nadie sin marcar'); }
   if (act === 'limpiar'){ if (await confirmar('Limpiar la lista', 'Se desmarca a todos en esta fecha.', 'Limpiar')){ borrador.estado = {}; guardarBorrador(); renderLista(); } }
@@ -919,6 +1061,7 @@ document.addEventListener('click', async e => {
     const r = await formModal('Nuevo trabajo práctico', [{k:'nombre', l:'Nombre', v:'TP ' + n}, {k:'fecha', l:'Fecha de entrega', t:'date', v:hoy()}], 'Crear');
     if (r && r.nombre){ const id = nuevoId(); tpAbierto = id; await setDoc('tps', id, {nombre:r.nombre, fecha:r.fecha||'', notas:{}, creado:Date.now()}); toast('TP creado: cargá las notas'); }
   }
+  if (act === 'salir'){ if (await confirmar('Cerrar sesión', 'Vas a salir de tu cuenta en este dispositivo. Tus datos quedan guardados.', 'Salir')) firebase.auth().signOut(); return; }
   if (act === 'respaldo'){ abrirRespaldo(); return; }
   if (act === 'editarCurso'){
     const c = S.config.curso || {};
